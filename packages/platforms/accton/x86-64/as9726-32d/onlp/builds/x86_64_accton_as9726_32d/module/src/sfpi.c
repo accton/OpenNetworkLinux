@@ -31,7 +31,28 @@
 #include "x86_64_accton_as9726_32d_int.h"
 #include "x86_64_accton_as9726_32d_log.h"
 
-#define PORT_BUS_INDEX(port) (port+18)
+#define MAX_PORT 33
+
+#define VALIDATE(_port) \
+	do { \
+		if (_port < 0 || _port > 33) { \
+			return ONLP_STATUS_E_UNSUPPORTED; \
+		} \
+	} while(0)
+
+#define VALIDATE_SFP(_port) \
+	do { \
+		if (_port < 32 || _port > 33) \
+			return ONLP_STATUS_E_UNSUPPORTED; \
+	} while(0)
+
+#define VALIDATE_QSFP(_port) \
+	do { \
+		if (_port < 0 || _port > 31 ) \
+			return ONLP_STATUS_E_UNSUPPORTED; \
+	} while(0)
+
+
 
 #define PORT_EEPROM_FORMAT        "/sys/bus/i2c/devices/%d-0050/eeprom"
 #define MODULE_PRESENT_FORMAT \
@@ -70,6 +91,7 @@
 #define QSFP_DD_P01H_OFFSET_CONTROL_1 0x9B
 #define QSFP_DD_P01H_TX_DISABLE_SUPPORT 0x2
 #define QSFP_DD_P10H_OFFSET_OUTPUT_DISABLE_TX 0x82
+#define QSFP_DD_PAGE_SIZE 128
 
 int sfp_map_bus[] = {17, 18, 19, 20, 21, 22, 23, 24,
 		    25, 26, 27, 28, 29, 30, 31, 32,
@@ -91,8 +113,7 @@ int onlp_sfpi_init(void)
 
 int onlp_sfpi_map_bus_index(int port)
 {
-	if (port < 0 || port >= 34)
-		return ONLP_STATUS_E_INTERNAL;
+	VALIDATE(port);
 	return sfp_map_bus[port];
 }
 
@@ -119,8 +140,7 @@ int onlp_sfpi_is_present(int port)
 	int present;
 	int bus, addr;
 
-	if (port < 0 || port > 34)
-		return ONLP_STATUS_E_INTERNAL;
+	VALIDATE(port);
 
 	if (port < 16) {
 		addr = 61;
@@ -256,8 +276,8 @@ int onlp_sfpi_eeprom_read(int port, uint8_t data[256])
 	 * Return OK if eeprom is read
 	 */
 	int size = 0;
-	if (port < 0 || port > 34)
-		return ONLP_STATUS_E_INTERNAL;
+
+	VALIDATE(port);
 	memset(data, 0, 256);
 
 	if (onlp_file_read(data, 256, &size, PORT_EEPROM_FORMAT,
@@ -280,6 +300,7 @@ int onlp_sfpi_dom_read(int port, uint8_t data[256])
 	FILE* fp;
 	char file[64] = {0};
 
+	VALIDATE(port);
 	sprintf(file, PORT_EEPROM_FORMAT, onlp_sfpi_map_bus_index(port));
 	fp = fopen(file, "r");
 	if (fp == NULL) {
@@ -306,30 +327,97 @@ int onlp_sfpi_dom_read(int port, uint8_t data[256])
 	return ONLP_STATUS_OK;
 }
 
+static FILE* 
+_onlp_sfpi_optoe_eeprom_open(int port, int offset, const char* mode)
+{
+	char file[64] = {0};
+	FILE* fp;
+
+	snprintf(file, sizeof(file), PORT_EEPROM_FORMAT, onlp_sfpi_map_bus_index(port));
+	fp = fopen(file, mode);
+	if (fp == NULL) {
+		return NULL;
+	}
+
+	if (setvbuf(fp, NULL, _IONBF, 0) != 0) {
+		fclose(fp);
+		return NULL;
+	}
+
+	if (fseek(fp, offset, SEEK_SET) != 0) {
+		fclose(fp);
+		return NULL;
+	}
+
+	return fp;
+}
+
+int
+onlp_sfpi_optoe_eeprom_readb(int port, int offset)
+{
+	uint8_t data = 0;
+
+	FILE* fp = _onlp_sfpi_optoe_eeprom_open(port, offset, "r");
+	if (fp == NULL) {
+		syslog(LOG_ERR, "Unable to open the eeprom device file of port(%d)", port);
+		return ONLP_STATUS_E_INTERNAL;
+	}
+
+	int ret = fread(&data, 1, 1, fp);
+	fclose(fp);
+
+	if (ret != 1) {
+		syslog(LOG_ERR, "Unable to read 1 byte at offset %d from port(%d)", offset, port);
+		return ONLP_STATUS_E_INTERNAL;
+	}
+
+	return data;
+}
+
+int
+onlp_sfpi_optoe_eeprom_writeb(int port, int offset, uint8_t data)
+{
+	FILE* fp = _onlp_sfpi_optoe_eeprom_open(port, offset, "r+");
+	if (fp == NULL) {
+		syslog(LOG_ERR, "Unable to open the eeprom device file of port(%d)", port);
+		return ONLP_STATUS_E_INTERNAL;
+	}
+
+	int ret = fwrite(&data, 1, 1, fp);
+	fclose(fp);
+
+	if (ret != 1) {
+		syslog(LOG_ERR, "Unable to write 1 byte at offset %d to port(%d)", offset, port);
+		return ONLP_STATUS_E_INTERNAL;
+	}
+
+	return ONLP_STATUS_OK;
+}
+
 int onlp_sfpi_dev_readb(int port, uint8_t devaddr, uint8_t addr)
 {
-	int bus = onlp_sfpi_map_bus_index(port);
-	return onlp_i2c_readb(bus, devaddr, addr, ONLP_I2C_F_FORCE);
+	VALIDATE(port);
+	return onlp_i2c_readb(onlp_sfpi_map_bus_index(port), devaddr, addr, ONLP_I2C_F_FORCE);
 }
 
 int onlp_sfpi_dev_writeb(int port, uint8_t devaddr, uint8_t addr, 
 			 uint8_t value)
 {
-	int bus = onlp_sfpi_map_bus_index(port);
-	return onlp_i2c_writeb(bus, devaddr, addr, value, ONLP_I2C_F_FORCE);
+	VALIDATE(port);
+	return onlp_i2c_writeb(onlp_sfpi_map_bus_index(port), devaddr, addr, value, ONLP_I2C_F_FORCE);
 }
 
 int onlp_sfpi_dev_readw(int port, uint8_t devaddr, uint8_t addr)
 {
-	int bus = onlp_sfpi_map_bus_index(port);
-	return onlp_i2c_readw(bus, devaddr, addr, ONLP_I2C_F_FORCE);
+	VALIDATE(port);
+	return onlp_i2c_readw(onlp_sfpi_map_bus_index(port), devaddr, addr, ONLP_I2C_F_FORCE);
 }
 
 int onlp_sfpi_dev_writew(int port, uint8_t devaddr, uint8_t addr, 
 			 uint16_t value)
 {
-	int bus = onlp_sfpi_map_bus_index(port);
-	return onlp_i2c_writew(bus, devaddr, addr, value, ONLP_I2C_F_FORCE);
+	VALIDATE(port);
+	return onlp_i2c_writew(onlp_sfpi_map_bus_index(port), devaddr, addr, value, ONLP_I2C_F_FORCE);
 }
 
 int onlp_sfpi_control_set(int port, onlp_sfp_control_t control, int value)
@@ -339,58 +427,109 @@ int onlp_sfpi_control_set(int port, onlp_sfp_control_t control, int value)
 	int bus  = 10;
 	int present = 0;
 	int identifier = 0;
+	int status_byte = 0;
+	int support_ctrls = 0;
 
-	if (port < 0 || port >= 34){
-		return ONLP_STATUS_E_UNSUPPORTED;
-	}
+	VALIDATE(port);
 
 	switch(control) {
 	case ONLP_SFP_CONTROL_TX_DISABLE:
-		if(port >= 0 && port <= 31) {
+	case ONLP_SFP_CONTROL_TX_DISABLE_CHANNEL:
+		present = onlp_sfpi_is_present(port);
 
-			present = onlp_sfpi_is_present(port);
-			if (present == 1){
+		if (present == 1) {
+			if(port >= 0 && port <= 31) {
+				if ((identifier = onlp_sfpi_dev_readb(port, PORT_EEPROM_DEVADDR, QSFP_EEPROM_OFFSET_IDENTIFIER)) < 0) {
+					syslog(LOG_ERR, 
+							"Failed to read Identifier, unable to write tx_disable status to port(%d)", port);
+					return ONLP_STATUS_E_INTERNAL;
+				}
 
-				identifier = onlp_sfpi_dev_readb(port, PORT_EEPROM_DEVADDR, QSFP_EEPROM_OFFSET_IDENTIFIER);
 				if (identifier == QSFP_DD_IDENTIFIER) {
 					/* Flat-memory CMIS modules do not implement page 01h/10h */
-					if (onlp_sfpi_dev_readb(port, PORT_EEPROM_DEVADDR, QSFP_DD_LOWER_OFFSET_STATUS) & QSFP_DD_FLAT_MEM) {
+					if ((status_byte = onlp_sfpi_dev_readb(port, PORT_EEPROM_DEVADDR, QSFP_DD_LOWER_OFFSET_STATUS)) < 0) {
+						syslog(LOG_ERR, 
+								"Failed to read Status byte, unable to write tx_disable status to port(%d)", port);
+						return ONLP_STATUS_E_INTERNAL;
+					}
+					if (status_byte & QSFP_DD_FLAT_MEM) {
+						return ONLP_STATUS_E_UNSUPPORTED;
+					}
+
+					if ((support_ctrls = onlp_sfpi_optoe_eeprom_readb(port, 
+								QSFP_DD_PAGE_ADVERTISING * QSFP_DD_PAGE_SIZE + QSFP_DD_P01H_OFFSET_CONTROL_1)) < 0) {
+						syslog(LOG_ERR,
+								"Failed to read Support Control on port(%d)", port);
+						rv = ONLP_STATUS_E_INTERNAL;
+						break;
+					}
+
+					if (!(support_ctrls & QSFP_DD_P01H_TX_DISABLE_SUPPORT)) {
 						rv = ONLP_STATUS_E_UNSUPPORTED;
 						break;
 					}
-					onlp_sfpi_dev_writeb(port, PORT_EEPROM_DEVADDR, QSFP_EEPROM_OFFSET_PAGE_SELECT, QSFP_DD_PAGE_ADVERTISING);
-					if (onlp_sfpi_dev_readb(port, PORT_EEPROM_DEVADDR, QSFP_DD_P01H_OFFSET_CONTROL_1) & QSFP_DD_P01H_TX_DISABLE_SUPPORT){
 
-						onlp_sfpi_dev_writeb(port, PORT_EEPROM_DEVADDR, QSFP_EEPROM_OFFSET_BANK_SELECT, 0);
-						onlp_sfpi_dev_writeb(port, PORT_EEPROM_DEVADDR, QSFP_EEPROM_OFFSET_PAGE_SELECT, QSFP_DD_PAGE_LANE_CTRL);
-						onlp_sfpi_dev_writeb(port, PORT_EEPROM_DEVADDR, QSFP_DD_P10H_OFFSET_OUTPUT_DISABLE_TX, value);
-
-						rv = ONLP_STATUS_OK;
-					} else {
-						rv = ONLP_STATUS_E_UNSUPPORTED;
+					if (control == ONLP_SFP_CONTROL_TX_DISABLE) {
+						if (value < 0 || value > 1) {
+							rv = ONLP_STATUS_E_INVALID;
+							break;
+						}
+						value = (value == 0) ? 0 : 0xff;
 					}
-					onlp_sfpi_dev_writeb(port, PORT_EEPROM_DEVADDR, QSFP_EEPROM_OFFSET_PAGE_SELECT, QSFP_DD_PAGE_ADMIN_INFO);
+					else if (control == ONLP_SFP_CONTROL_TX_DISABLE_CHANNEL) {
+						if (value < 0 || value > 0xff) {
+							rv = ONLP_STATUS_E_INVALID;
+							break;
+						}
+					}
+
+					if ((onlp_sfpi_optoe_eeprom_writeb(port, 
+								QSFP_DD_PAGE_LANE_CTRL * QSFP_DD_PAGE_SIZE + QSFP_DD_P10H_OFFSET_OUTPUT_DISABLE_TX, value)) < 0) {
+						syslog(LOG_ERR,
+								"Failed to write tx_disable value(0x%02x) to Lane Control register on port(%d)", value, port);
+						rv = ONLP_STATUS_E_INTERNAL;
+					}
+					else {
+						rv = ONLP_STATUS_OK;
+					}
 				} else { /* QSFP */
 					/* txdis valid bit(bit0-bit3), xxxx 1111 */
-					value = value&0xf;
+					if (control == ONLP_SFP_CONTROL_TX_DISABLE) {
+						if (value < 0 || value > 1) {
+							rv = ONLP_STATUS_E_INVALID;
+							break;
+						}
+						value = (value == 0) ? 0 : 0xf;
+					}
+					else if (control == ONLP_SFP_CONTROL_TX_DISABLE_CHANNEL) {
+						if (value < 0 || value > 0xf) {
+							rv = ONLP_STATUS_E_INVALID;
+							break;
+						}
+					}
 
-					onlp_sfpi_dev_writeb(port, PORT_EEPROM_DEVADDR, QSFP_EEPROM_OFFSET_TXDIS, value);
-
-					rv = ONLP_STATUS_OK;
+					if (onlp_sfpi_dev_writeb(port, PORT_EEPROM_DEVADDR, QSFP_EEPROM_OFFSET_TXDIS, value) < 0) {
+						syslog(LOG_ERR,
+								"Unable to write tx_disable status to port(%d)", port);
+						rv = ONLP_STATUS_E_INTERNAL;
+					} 
+					else {
+						rv = ONLP_STATUS_OK;
+					}
 				}
 			} else {
-				rv = ONLP_STATUS_E_INTERNAL;
+				addr = 62;
+				if (onlp_file_write_int(value, MODULE_TXDISABLE_FORMAT,
+							bus, addr, (port + 1)) < 0) {
+					syslog(LOG_ERR,
+							"Unable to set tx_disable status to port(%d)", port);
+					rv = ONLP_STATUS_E_INTERNAL;
+				} else {
+					rv = ONLP_STATUS_OK;
+				}
 			}
 		} else {
-			addr = 62;
-			if (onlp_file_write_int(value, MODULE_TXDISABLE_FORMAT,
-						bus, addr, (port + 1)) < 0) {
-				syslog(LOG_ERR, "Unable to set tx_disable status to port(%d)", 
-					      port);
-				rv = ONLP_STATUS_E_INTERNAL;
-			} else {
-				rv = ONLP_STATUS_OK;
-			}
+			rv = ONLP_STATUS_E_INTERNAL;
 		}
 		break;
 
@@ -449,11 +588,11 @@ int onlp_sfpi_control_get(int port, onlp_sfp_control_t control, int* value)
 	int bus  = 10;
 	int present = 0;
 	int identifier = 0;
+	int status_byte = 0;
+	int support_ctrls = 0;
 	int tx_dis = 0;
 
-	if (port < 0 || port >= 34){
-		return ONLP_STATUS_E_UNSUPPORTED;
-	}
+	VALIDATE(port);
 
 	switch (control) {
 	case ONLP_SFP_CONTROL_RX_LOS:
@@ -488,50 +627,84 @@ int onlp_sfpi_control_get(int port, onlp_sfp_control_t control, int* value)
 		}
 		break;
 
-	case ONLP_SFP_CONTROL_TX_DISABLE:	
-		if (port >= 0 && port <= 31) {
+	case ONLP_SFP_CONTROL_TX_DISABLE:
+	case ONLP_SFP_CONTROL_TX_DISABLE_CHANNEL:
+		present = onlp_sfpi_is_present(port);
 
-			present = onlp_sfpi_is_present(port);
-			if (present == 1) {
+		if (present == 1) {
+			if (port >= 0 && port <= 31) {
+				if ((identifier = onlp_sfpi_dev_readb(port, PORT_EEPROM_DEVADDR, QSFP_EEPROM_OFFSET_IDENTIFIER)) < 0) {
+					syslog(LOG_ERR,
+							"Failed to read Identifier, unable to read tx_disable status from port(%d)", port);
+					return ONLP_STATUS_E_INTERNAL;
+				}
 
-				identifier = onlp_sfpi_dev_readb(port, PORT_EEPROM_DEVADDR, QSFP_EEPROM_OFFSET_IDENTIFIER);
 				if (identifier == QSFP_DD_IDENTIFIER) {
 					/* Flat-memory CMIS modules do not implement page 01h/10h */
-					if (onlp_sfpi_dev_readb(port, PORT_EEPROM_DEVADDR, QSFP_DD_LOWER_OFFSET_STATUS) & QSFP_DD_FLAT_MEM) {
+					if ((status_byte = onlp_sfpi_dev_readb(port, PORT_EEPROM_DEVADDR, QSFP_DD_LOWER_OFFSET_STATUS)) < 0) {
+						syslog(LOG_ERR,
+								"Failed to read Status byte, unable to read tx_disable status from port(%d)", port);
+						return ONLP_STATUS_E_INTERNAL;
+					}
+					if (status_byte & QSFP_DD_FLAT_MEM) {
+						return ONLP_STATUS_E_UNSUPPORTED;
+					}
+
+					if ((support_ctrls = onlp_sfpi_optoe_eeprom_readb(port, 
+								QSFP_DD_PAGE_ADVERTISING * QSFP_DD_PAGE_SIZE + QSFP_DD_P01H_OFFSET_CONTROL_1)) < 0) {
+						syslog(LOG_ERR,
+								"Failed to read Support Control on port(%d)", port);
+						rv = ONLP_STATUS_E_INTERNAL;
+						break;
+					}
+
+					if (!(support_ctrls & QSFP_DD_P01H_TX_DISABLE_SUPPORT)) {
 						rv = ONLP_STATUS_E_UNSUPPORTED;
 						break;
 					}
-					onlp_sfpi_dev_writeb(port, PORT_EEPROM_DEVADDR, QSFP_EEPROM_OFFSET_PAGE_SELECT, QSFP_DD_PAGE_ADVERTISING);
-					if (onlp_sfpi_dev_readb(port, PORT_EEPROM_DEVADDR, QSFP_DD_P01H_OFFSET_CONTROL_1) & QSFP_DD_P01H_TX_DISABLE_SUPPORT) {
-						onlp_sfpi_dev_writeb(port, PORT_EEPROM_DEVADDR, QSFP_EEPROM_OFFSET_BANK_SELECT, 0);
-						onlp_sfpi_dev_writeb(port, PORT_EEPROM_DEVADDR, QSFP_EEPROM_OFFSET_PAGE_SELECT, QSFP_DD_PAGE_LANE_CTRL);
-						tx_dis = onlp_sfpi_dev_readb(port, PORT_EEPROM_DEVADDR, QSFP_DD_P10H_OFFSET_OUTPUT_DISABLE_TX);
-						*value = tx_dis;
 
-						rv = ONLP_STATUS_OK;
-					} else {
-						rv = ONLP_STATUS_E_UNSUPPORTED;
+					if ((tx_dis = onlp_sfpi_optoe_eeprom_readb(port, 
+							QSFP_DD_PAGE_LANE_CTRL * QSFP_DD_PAGE_SIZE + QSFP_DD_P10H_OFFSET_OUTPUT_DISABLE_TX)) < 0) {
+						syslog(LOG_ERR,
+								"Failed to read TX_DISABLE value from Lane Control register on port(%d)", port);
+						rv = ONLP_STATUS_E_INTERNAL;
+						break;
 					}
-					onlp_sfpi_dev_writeb(port, PORT_EEPROM_DEVADDR, QSFP_EEPROM_OFFSET_PAGE_SELECT, QSFP_DD_PAGE_ADMIN_INFO);
-				} else { /* QSFP */
-					tx_dis = onlp_sfpi_dev_readb(port, PORT_EEPROM_DEVADDR, QSFP_EEPROM_OFFSET_TXDIS);
-					*value = tx_dis;
+
+					if (control == ONLP_SFP_CONTROL_TX_DISABLE) {
+						*value = (tx_dis == 0xff) ? 1 : 0; 
+					} else if (control == ONLP_SFP_CONTROL_TX_DISABLE_CHANNEL) {
+						*value = tx_dis;
+					}
 
 					rv = ONLP_STATUS_OK;
+				} else { /* QSFP */
+					if ((tx_dis = onlp_sfpi_dev_readb(port, PORT_EEPROM_DEVADDR, QSFP_EEPROM_OFFSET_TXDIS)) < 0) {
+						syslog(LOG_ERR, "Unable to read tx_disable status from port(%d)", port);
+						rv = ONLP_STATUS_E_INTERNAL;
+					}
+					else {
+						if (control == ONLP_SFP_CONTROL_TX_DISABLE) {
+							*value = ((tx_dis & 0xf) == 0xf) ? 1 : 0; 
+						} else if (control == ONLP_SFP_CONTROL_TX_DISABLE_CHANNEL) {
+							*value = (tx_dis & 0xf);
+						}
+						rv = ONLP_STATUS_OK;
+					}
 				}
-			} else {
-				rv = ONLP_STATUS_E_INTERNAL;
+			} else { /* SFP */
+				addr = 62;
+				if (onlp_file_read_int(value, MODULE_TXDISABLE_FORMAT,
+							bus, addr, (port+1)) < 0) {
+					syslog(LOG_ERR,
+							"Unable to read tx_disabled status from port(%d)", port);
+					rv = ONLP_STATUS_E_INTERNAL;
+				} else {
+					rv = ONLP_STATUS_OK;
+				}
 			}
-		} else { /* SFP */
-			addr = 62;
-			if (onlp_file_read_int(value, MODULE_TXDISABLE_FORMAT,
-					       bus, addr, (port+1)) < 0) {
-				syslog(LOG_ERR, "Unable to read tx_disabled status from port(%d)", 
-					      port);
-				rv = ONLP_STATUS_E_INTERNAL;
-			} else {
-				rv = ONLP_STATUS_OK;
-			}
+		} else {
+			rv = ONLP_STATUS_E_INTERNAL;
 		}
 		break;
 
