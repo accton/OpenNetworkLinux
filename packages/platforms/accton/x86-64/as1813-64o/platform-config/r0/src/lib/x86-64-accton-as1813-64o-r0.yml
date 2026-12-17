@@ -1,0 +1,34 @@
+---
+
+######################################################################
+#
+# platform-config for AS1813-64O
+#
+######################################################################
+
+x86-64-accton-as1813-64o-r0:
+
+  grub:
+
+    serial: >-
+      --port=0x3f8
+      --speed=115200
+      --word=8
+      --parity=no
+      --stop=1
+
+    kernel:
+      <<: *kernel-6-12
+
+    args: >-
+      console=tty0 
+      console=ttyS0,115200n8
+      amd_iommu=off 
+      pcie_aspm=off
+      quiet
+
+  network:
+    interfaces:
+      ma1:
+        name: ~
+        syspath: pci0000:00/0000:00:02.5/0000:07:00.0
