@@ -206,13 +206,11 @@ static const struct i2c_device_id at24_ids[] = {
     { "at24", 0 },
     { /* END OF LIST */ }
 };
-MODULE_DEVICE_TABLE(i2c, at24_ids);
 
 static const struct acpi_device_id at24_acpi_ids[] = {
     { "INT3499", AT24_DEVICE_MAGIC(8192 / 8, 0) },
     { }
 };
-MODULE_DEVICE_TABLE(acpi, at24_acpi_ids);
 
 /*-------------------------------------------------------------------------*/
 

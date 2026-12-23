@@ -1489,5 +1489,3 @@ static void __exit fpga_module_cleanup(void)
 module_init(fpga_module_init);
 module_exit(fpga_module_cleanup);
 
-MODULE_DEVICE_TABLE(pci, fpga_id_table);
-
